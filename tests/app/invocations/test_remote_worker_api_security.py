@@ -59,6 +59,7 @@ def test_status_rejects_unapproved_worker_before_creating_client(monkeypatch, wo
     with pytest.raises(HTTPException, match="not authorized") as error:
         api.get_remote_worker_status(SimpleNamespace(user_id="alice"), "http://192.168.1.101:9090")
     assert error.value.status_code == 422
+    assert error.value.detail["code"] == "remote_worker_not_authorized"
 
 
 def test_status_probes_approved_worker_as_current_user(monkeypatch, worker_config):

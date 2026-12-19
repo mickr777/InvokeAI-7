@@ -17,13 +17,15 @@ from invokeai.app.invocations.remote_worker.early_dispatch import (
 from invokeai.app.invocations.remote_worker.early_dispatch import (
     AUTOMATIC_REMOTE_WORKER_NODE_TYPE as _AUTOMATIC_NODE_TYPE,
 )
-from invokeai.app.invocations.remote_worker.remote_client import RemoteInvokeError
+from invokeai.app.invocations.remote_worker.remote_client import RemoteInvokeError, RemoteModelUnavailableError
 from invokeai.app.services.shared.invocation_context import InvocationContextData, build_invocation_context
 from invokeai.app.util.remote_worker_security import (
+    RemoteModelTransfersDisabledError,
     RemoteWorkerPolicyError,
     RemoteWorkersDisabledError,
     WorkerDestinationPolicy,
     canonical_worker_url,
+    require_remote_model_transfer_enabled,
     require_remote_workers_enabled,
 )
 
@@ -837,6 +839,14 @@ def _dispatch_remote(
     if settings.auto_transfer_missing_models:
 
         def missing_handler(identifier: dict[str, Any]) -> None:
+            # Preserve the saved user preference, but classify a missing model
+            # blocked by administrator policy just like a missing model with
+            # the user transfer toggle off. Existing models never reach here.
+            try:
+                require_remote_model_transfer_enabled(services.configuration)
+            except RemoteModelTransfersDisabledError as exc:
+                name = identifier.get("name") or identifier.get("key") or "model"
+                raise RemoteModelUnavailableError(f"Required model '{name}' is unavailable. {exc}") from exc
             _transfer_missing_model_to_remote(
                 context=context,
                 invocation=invocation,
@@ -1686,6 +1696,25 @@ class _RemoteWorkerPool:
                     )
                 except Exception as exc:
                     excluded.add(int(queue_item.item_id))
+                    # No other renderer can claim a Remote Only item with just
+                    # one selected worker. A confirmed missing model is terminal.
+                    if (
+                        isinstance(exc, RemoteModelUnavailableError)
+                        and settings.mode == "Remote Only"
+                        and len(settings.workers) == 1
+                    ):
+                        message = f"{job_worker.name}: {exc}"
+                        if not settings.auto_transfer_missing_models:
+                            message += ". Install the required model on the worker or enable permitted model transfers."
+                        self.services.session_queue.transition_queue_item_if_status(
+                            int(queue_item.item_id),
+                            "failed",
+                            ("in_progress",),
+                            error_type="RemoteModelUnavailableError",
+                            error_message=message,
+                            error_traceback="",
+                        )
+                        continue
                     _requeue(
                         self.services,
                         int(queue_item.item_id),

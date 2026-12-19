@@ -242,6 +242,11 @@ def get_remote_worker_status(
     try:
         destination = _destination_policy().authorize(url)
         normalized = normalize_url(url)
+    except RemoteWorkerPolicyError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "remote_worker_not_authorized", "message": str(exc)},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     # Authorize before every cache hit. Retain the exact vault lookup URL until

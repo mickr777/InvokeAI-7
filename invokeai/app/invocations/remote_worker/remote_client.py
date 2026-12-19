@@ -23,6 +23,10 @@ class RemoteInvokeError(RuntimeError):
     """Raised when communication with the remote InvokeAI worker fails."""
 
 
+class RemoteModelUnavailableError(RemoteInvokeError):
+    """A required model could not be resolved on this worker."""
+
+
 # Keep ordinary API payloads small, while allowing large generated media.
 _JSON_RESPONSE_LIMIT = 32 * 1024**2
 _IMAGE_RESPONSE_LIMIT = 128 * 1024**2
@@ -337,6 +341,27 @@ class RemoteInvokeClient:
                 except urllib.error.HTTPError as retry_exc:
                     exc = retry_exc
             detail = _read_error_detail(exc)
+            if exc.code == 403 and method.upper() == "POST" and path == "/api/v1/remote_workers/models/transfer":
+                # Only explicit receiver policy/role denials are terminal missing-model failures.
+                # Preserve generic HTTP errors for unknown responses and other endpoints.
+                try:
+                    response = json.loads(detail)
+                except json.JSONDecodeError:
+                    response = None
+                reason = response.get("detail") if isinstance(response, dict) else None
+                code = reason.get("code") if isinstance(reason, dict) else None
+                if code == "remote_worker_model_transfers_disabled":
+                    raise RemoteModelUnavailableError(
+                        "Model transfers are disabled on this worker. Ask its administrator to install the model."
+                    ) from exc
+                if code == "remote_workers_disabled":
+                    raise RemoteModelUnavailableError(
+                        "Remote Workers are disabled on this worker. Ask its administrator to enable the feature."
+                    ) from exc
+                if reason == "Admin privileges required":
+                    raise RemoteModelUnavailableError(
+                        "Installing models requires a worker administrator. Ask them to install the required model."
+                    ) from exc
             raise RemoteInvokeError(f"Remote InvokeAI returned HTTP {exc.code} for {path}: {detail[:2000]}") from exc
 
     def _request_json_value(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
@@ -532,10 +557,10 @@ class RemoteInvokeClient:
 
                 if resolved is None:
                     if local_hash:
-                        raise RemoteInvokeError(
+                        raise RemoteModelUnavailableError(
                             f"Remote worker does not have required model '{local_name}' with hash {local_hash}"
                         )
-                    raise RemoteInvokeError(
+                    raise RemoteModelUnavailableError(
                         f"Remote worker does not have required model '{local_name}' "
                         f"(base={value.get('base')}, type={value.get('type')})"
                     )

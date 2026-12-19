@@ -1,7 +1,10 @@
 """File and directory transfers share one guarded receiver and job lifecycle."""
 
 import hashlib
+import io
+import json
 import threading
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -14,7 +17,12 @@ from invokeai.app.invocations.remote_worker.model_transfer import (
     ModelTransferError,
     TemporaryModelServer,
 )
-from invokeai.app.invocations.remote_worker.remote_client import RemoteInvokeClient, RemoteInvokeError
+from invokeai.app.invocations.remote_worker.remote_client import (
+    RemoteConfig,
+    RemoteInvokeClient,
+    RemoteInvokeError,
+    RemoteModelUnavailableError,
+)
 
 
 @pytest.fixture
@@ -183,3 +191,48 @@ def _enable_remote_worker_sender_for_existing_tests(monkeypatch):
         remote_worker_auto_transfer_enabled=True, remote_workers_enabled=True
     )
     monkeypatch.setattr(config_default, "get_config", lambda: config)
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "expected_message"),
+    [
+        (403, {"code": "remote_worker_model_transfers_disabled"}, "Model transfers are disabled on this worker"),
+        (403, {"code": "remote_workers_disabled"}, "Remote Workers are disabled on this worker"),
+        (403, "Admin privileges required", "Installing models requires a worker administrator"),
+        (403, {"code": "unrecognized"}, None),
+        (503, {"code": "remote_worker_model_transfers_disabled"}, None),
+        (403, None, None),
+    ],
+)
+def test_transfer_submission_classifies_explicit_receiver_denials(monkeypatch, status, detail, expected_message):
+    client = RemoteInvokeClient(RemoteConfig(base_url="http://worker.test"))
+    monkeypatch.setattr(client, "_ensure_auth_mode", Mock())
+    body = json.dumps({"detail": detail}).encode() if detail is not None else b"not JSON"
+    error = urllib.error.HTTPError(client.config.base_url, status, "Rejected", {}, io.BytesIO(body))
+    raw = Mock(side_effect=error)
+    monkeypatch.setattr(client, "_request_raw", raw)
+
+    with pytest.raises(RemoteInvokeError) as caught:
+        client.install_model_transfer({"kind": "file"})
+
+    if expected_message is not None:
+        assert isinstance(caught.value, RemoteModelUnavailableError)
+        assert expected_message in str(caught.value)
+        assert "HTTP 403" not in str(caught.value)
+    else:
+        assert type(caught.value) is RemoteInvokeError
+        assert f"HTTP {status}" in str(caught.value)
+    assert raw.call_count == 1
+    assert error.fp.closed
+
+
+def test_admin_denial_on_other_endpoint_is_not_missing_model(monkeypatch):
+    client = RemoteInvokeClient(RemoteConfig(base_url="http://worker.test"))
+    monkeypatch.setattr(client, "_ensure_auth_mode", Mock())
+    error = urllib.error.HTTPError(
+        client.config.base_url, 403, "Forbidden", {}, io.BytesIO(b'{"detail":"Admin privileges required"}')
+    )
+    monkeypatch.setattr(client, "_request_raw", Mock(side_effect=error))
+    with pytest.raises(RemoteInvokeError, match="HTTP 403") as caught:
+        client.get_current_item()
+    assert type(caught.value) is RemoteInvokeError

@@ -73,7 +73,9 @@ const WorkerAuthRow = ({ enabled, slot, url }: { enabled: boolean; slot: number;
           ? t('widgets.remoteWorkers.status.offline')
           : availability === 'login_required'
             ? t('widgets.remoteWorkers.status.loginRequired')
-            : t('widgets.remoteWorkers.status.checking');
+            : availability === 'not_authorized'
+              ? t('widgets.remoteWorkers.status.notAuthorized')
+              : t('widgets.remoteWorkers.status.checking');
   const availabilityColor =
     !workerEnabled || !enabled
       ? 'gray'
@@ -81,7 +83,7 @@ const WorkerAuthRow = ({ enabled, slot, url }: { enabled: boolean; slot: number;
         ? 'green'
         : availability === 'offline'
           ? 'red'
-          : availability === 'login_required'
+          : availability === 'login_required' || availability === 'not_authorized'
             ? 'orange'
             : 'gray';
   const [email, setEmail] = useState('');

@@ -4,7 +4,7 @@ import {
   registerAccountOwnedResource,
 } from '@platform/state/accountLifecycle';
 import { createExternalStore } from '@platform/state/externalStore';
-import { apiFetchJson } from '@platform/transport/http';
+import { apiFetchJson, getApiErrorCode } from '@platform/transport/http';
 
 import {
   getRemoteWorkerUrls,
@@ -13,7 +13,7 @@ import {
   remoteWorkersStore,
 } from './remoteWorkersStore';
 
-export type RemoteWorkerStatus = 'checking' | 'online' | 'offline' | 'login_required';
+export type RemoteWorkerStatus = 'checking' | 'online' | 'offline' | 'login_required' | 'not_authorized';
 type RemoteWorkerHealth = { status: RemoteWorkerStatus; checkedAt: number };
 
 const HEALTH_STALE_MS = 15_000;
@@ -102,7 +102,7 @@ export const refreshRemoteWorkerHealth = async (urls: readonly string[]): Promis
           if (error instanceof Error && 'status' in error && error.status === 429) {
             return;
           }
-          status = 'offline';
+          status = getApiErrorCode(error) === 'remote_worker_not_authorized' ? 'not_authorized' : 'offline';
         }
         // An already-running request may finish after the user switches the feature off.
         // Never mark such a worker online from a result received while disabled.
