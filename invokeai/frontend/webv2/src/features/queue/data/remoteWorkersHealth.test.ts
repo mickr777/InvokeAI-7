@@ -51,6 +51,30 @@ describe('Remote worker health', () => {
     expect(remoteWorkersHealthStore.getSnapshot().byUrl).toEqual({});
   });
 
+  it('keeps overloaded probes checking and prioritizes them on the next poll', async () => {
+    const busy = Object.assign(new Error('probe busy'), { status: 429 });
+    transport.apiFetchJson.mockResolvedValueOnce({ status: 'online' }).mockRejectedValueOnce(busy);
+    await refreshRemoteWorkerHealth([worker1, worker2]);
+    expect(remoteWorkersHealthStore.getSnapshot().byUrl[worker1]?.status).toBe('online');
+    expect(remoteWorkersHealthStore.getSnapshot().byUrl[worker2]?.status).toBe('checking');
+
+    await vi.advanceTimersByTimeAsync(15_001);
+    transport.apiFetchJson.mockClear().mockResolvedValue({ status: 'online' });
+    await refreshRemoteWorkerHealth([worker1, worker2]);
+    expect(String(transport.apiFetchJson.mock.calls[0]?.[0])).toContain(encodeURIComponent(worker2));
+    expect(remoteWorkersHealthStore.getSnapshot().byUrl[worker2]?.status).toBe('online');
+  });
+
+  it('does not replace a previous availability result with offline on overload', async () => {
+    transport.apiFetchJson.mockResolvedValue({ status: 'online' });
+    await refreshRemoteWorkerHealth([worker1]);
+    const prior = remoteWorkersHealthStore.getSnapshot().byUrl[worker1];
+    await vi.advanceTimersByTimeAsync(15_001);
+    transport.apiFetchJson.mockRejectedValue(Object.assign(new Error('probe busy'), { status: 429 }));
+    await refreshRemoteWorkerHealth([worker1]);
+    expect(remoteWorkersHealthStore.getSnapshot().byUrl[worker1]).toEqual(prior);
+  });
+
   it('does not ping a worker disabled with its power toggle', async () => {
     setRemoteWorkerEnabled(worker1, false);
     transport.apiFetchJson.mockResolvedValue({ status: 'online' });

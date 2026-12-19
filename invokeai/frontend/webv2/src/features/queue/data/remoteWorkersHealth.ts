@@ -61,8 +61,11 @@ export const refreshRemoteWorkerHealth = async (urls: readonly string[]): Promis
   if (!owner.accountId || !getRemoteWorkersSettings().enabled) {
     return;
   }
+  // Give unchecked and older workers priority after a bounded server probe batch.
+  const { byUrl } = remoteWorkersHealthStore.getSnapshot();
+  const orderedUrls = [...new Set(urls)].sort((a, b) => (byUrl[a]?.checkedAt ?? 0) - (byUrl[b]?.checkedAt ?? 0));
   await Promise.all(
-    [...new Set(urls)].map(async (url) => {
+    orderedUrls.map(async (url) => {
       // Settings can change between starting the batch and reaching this URL.
       if (!isAccountScopeCurrent(owner) || !getEligibleWorkerUrls().includes(url)) {
         return;
@@ -93,7 +96,12 @@ export const refreshRemoteWorkerHealth = async (urls: readonly string[]): Promis
             { signal: owner.signal }
           );
           status = result.status === 'online' || result.status === 'login_required' ? result.status : 'offline';
-        } catch {
+        } catch (error) {
+          // Overload is not evidence that a worker is offline. Retain the prior
+          // result (or checking) and retry at the next ordinary poll.
+          if (error instanceof Error && 'status' in error && error.status === 429) {
+            return;
+          }
           status = 'offline';
         }
         // An already-running request may finish after the user switches the feature off.
