@@ -28,11 +28,15 @@ def disabled(monkeypatch):
 
 
 @pytest.mark.parametrize("path", ["/api/v1/auth/status", "/api/v1/remote_workers/capacity"])
-def test_client_disabled_before_opener(disabled, monkeypatch, path):
+@pytest.mark.parametrize("reason", ["disabled", "unauthenticated"])
+def test_client_disabled_before_opener(disabled, monkeypatch, path, reason):
+    disabled.remote_workers_enabled = reason == "unauthenticated"
+    disabled.multiuser = reason != "unauthenticated"
+    expected = "disabled by the administrator" if reason == "disabled" else "require authentication"
     opener = Mock(side_effect=AssertionError("Unexpected network access"))
     monkeypatch.setattr(remote_client.urllib.request, "build_opener", opener)
     client = remote_client.RemoteInvokeClient(remote_client.RemoteConfig.from_url(URL))
-    with pytest.raises(remote_client.RemoteInvokeError, match="disabled by the administrator"):
+    with pytest.raises(remote_client.RemoteInvokeError, match=expected):
         client._request_raw("GET", path)
     opener.assert_not_called()
 
@@ -131,7 +135,7 @@ def test_transfer_opt_in_requires_both_administrator_switches(disabled):
     with pytest.raises(RemoteModelTransfersDisabledError, match="disabled by the administrator"):
         require_remote_model_transfer_enabled(disabled)
     with pytest.raises(RemoteModelTransfersDisabledError):
-        require_remote_model_transfer_enabled(SimpleNamespace(remote_workers_enabled=True))
+        require_remote_model_transfer_enabled(SimpleNamespace(remote_workers_enabled=True, multiuser=True))
 
 
 @pytest.mark.parametrize("path", ["/api/v1/remote_workers/models/transfer"])
@@ -224,7 +228,7 @@ def test_receiver_rechecks_transfer_switch_before_download(transfers_disabled, m
     session = Mock(side_effect=AssertionError("Unexpected download"))
     monkeypatch.setattr(receiver, "_directory_download_session", session)
     config = SimpleNamespace(
-        models_path=tmp_path, remote_workers_enabled=True, remote_worker_auto_transfer_enabled=False
+        models_path=tmp_path, multiuser=True, remote_workers_enabled=True, remote_worker_auto_transfer_enabled=False
     )
     receiver._run_install(
         1,

@@ -1075,6 +1075,7 @@ def test_video_download_stops_reading_after_cancellation(environment, monkeypatc
     try:
         base = f"http://127.0.0.1:{server.server_port}"
         config = InvokeAIAppConfig(
+            multiuser=True,
             remote_workers_enabled=True,
             remote_worker_allowed_urls=[base],
         )

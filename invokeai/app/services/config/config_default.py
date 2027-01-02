@@ -20,7 +20,7 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 
 import invokeai.configs as model_configs
 from invokeai.app.services.files.files_common import DEFAULT_FILE_LIBRARY_MAX_BYTES, DEFAULT_FILE_UPLOAD_MAX_BYTES
-from invokeai.app.util.remote_worker_security import RemoteWorkerSecurityMode
+from invokeai.app.util.remote_worker_security import RemoteWorkerSecurityMode, validate_remote_worker_authentication
 from invokeai.backend.model_hash.model_hash import HASHING_ALGORITHMS
 from invokeai.frontend.cli.arg_parser import InvokeAIArgs
 
@@ -494,6 +494,8 @@ class InvokeAIAppConfig(BaseSettings):
             for field_name in new_config.model_fields_set
             if clobber or field_name not in self.model_fields_set
         }
+        if {"remote_workers_enabled", "multiuser"} & updates.keys():
+            validate_remote_worker_authentication(self.model_copy(update=updates))
         if (
             updates.get("remote_workers_enabled", self.remote_workers_enabled)
             and {
@@ -909,10 +911,10 @@ def load_config_from_root(root: Path, config_file: Optional[Path] = None) -> Inv
     config._root = root
     config._config_file = config_file
     path = config.config_file_path
-    if config_file is None and not path.exists():
-        return config
-    defer_remote_policy = "remote_workers_enabled" in config.model_fields_set and not config.remote_workers_enabled
-    config.update_config(load_and_migrate_config(path, defer_remote_policy=defer_remote_policy), clobber=False)
+    if config_file is not None or path.exists():
+        defer_remote_policy = "remote_workers_enabled" in config.model_fields_set and not config.remote_workers_enabled
+        config.update_config(load_and_migrate_config(path, defer_remote_policy=defer_remote_policy), clobber=False)
+    validate_remote_worker_authentication(config)
     return config
 
 
@@ -967,6 +969,7 @@ def get_config() -> InvokeAIAppConfig:
     # This flag serves as a proxy for whether the config was retrieved in the context of the full application or not.
     # If it is False, we should just return a default config and not set the root, log in to HF, etc.
     if not InvokeAIArgs.did_parse:
+        validate_remote_worker_authentication(config)
         return config
 
     # Set CLI args
@@ -1024,6 +1027,9 @@ def get_config() -> InvokeAIAppConfig:
         default_config = DefaultInvokeAIAppConfig()
         default_config.write_file(config.config_file_path, as_example=False)
 
+    # The YAML and environment fragments have now been combined, with environment precedence.
+    # Validate before handing the configuration to any runtime service.
+    validate_remote_worker_authentication(config)
     ensure_fonts_dir(config.fonts_path)
     ensure_prompt_files_dir(config.prompt_files_path)
 

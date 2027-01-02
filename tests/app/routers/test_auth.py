@@ -106,7 +106,7 @@ def test_status_advertises_remote_worker_capability_without_authentication(
     assert response.status_code == 200
     data = response.json()
     assert data["multiuser_enabled"] is multiuser
-    assert data["remote_workers_enabled"] is remote_workers_enabled
+    assert data["remote_workers_enabled"] is (multiuser and remote_workers_enabled)
     assert data["remember_me_days"] == mock_invoker.services.configuration.remember_me_token_days
     assert set(data) == {
         "setup_required",

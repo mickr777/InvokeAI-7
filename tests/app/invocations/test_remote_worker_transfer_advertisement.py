@@ -58,6 +58,7 @@ def test_transfer_host_configuration_normalizes_hostname():
 def _route_config(monkeypatch, mode):
     config = SimpleNamespace(
         remote_worker_auto_transfer_enabled=True,
+        multiuser=True,
         remote_workers_enabled=True,
         remote_worker_allowed_urls=["http://worker.example:9090"] if mode == "restricted" else [],
         remote_worker_hostname_addresses={"worker.example": ["192.168.1.101"]} if mode == "restricted" else {},

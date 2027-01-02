@@ -143,7 +143,7 @@ def get_remote_worker_settings(current_user: CurrentUserOrDefault) -> RemoteWork
 def _authorize_remote_account(current_user: CurrentUserOrDefault) -> None:
     # Reuse the authenticated token's account and epoch check at the actual
     # operation boundary, rather than trusting an earlier dependency result.
-    if get_config().multiuser and resolve_authorized_user(current_user) is None:
+    if get_config().multiuser is not True or resolve_authorized_user(current_user) is None:
         raise HTTPException(status_code=401, detail=TOKEN_REVOKED_DETAIL)
 
 

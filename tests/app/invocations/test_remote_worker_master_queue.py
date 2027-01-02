@@ -211,3 +211,16 @@ def test_invalid_remote_root_recovery_revalidates_after_missed_transition(config
             "deleted": "pending",
         }
         assert item.status == expected_status[winner]
+
+
+@pytest.mark.parametrize("mode", ["Distributed", "Remote Only"])
+def test_unauthenticated_primary_rejects_dispatch_graph_but_not_native_graph(config, mode):
+    config.remote_workers_enabled = True
+    config.multiuser = False
+    with pytest.raises(pool.RemoteWorkerConfigurationError, match="require authentication"):
+        pool.validate_remote_worker_graph(graph(mode))
+    pool.validate_remote_worker_graph(SimpleNamespace(nodes={}, edges=[]))
+    item = SimpleNamespace(session=SimpleNamespace(graph=graph(mode)))
+    settings = pool._settings_for_queue_item(item)
+    assert settings.mode == mode
+    assert settings.workers == ()

@@ -45,7 +45,7 @@ def client(monkeypatch):
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
-    config = InvokeAIAppConfig(remote_workers_enabled=True, remote_worker_allowed_urls=[base])
+    config = InvokeAIAppConfig(multiuser=True, remote_workers_enabled=True, remote_worker_allowed_urls=[base])
     monkeypatch.setattr(config_default, "get_config", lambda: config)
     monkeypatch.setattr(client_module, "_JSON_RESPONSE_LIMIT", 5)
     monkeypatch.setattr(client_module, "_RESPONSE_CHUNK", 2)

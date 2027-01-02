@@ -10,8 +10,9 @@ from invokeai.app.services.config.config_default import DefaultInvokeAIAppConfig
 
 @pytest.fixture
 def worker_config(monkeypatch, tmp_path):
-    config = DefaultInvokeAIAppConfig(multiuser=False, remote_worker_allowed_urls=["http://192.168.1.100:9090/Invoke"])
+    config = DefaultInvokeAIAppConfig(multiuser=True, remote_worker_allowed_urls=["http://192.168.1.100:9090/Invoke"])
     monkeypatch.setattr(api, "get_config", lambda: config)
+    monkeypatch.setattr(api, "resolve_authorized_user", lambda user: user)
     monkeypatch.setattr(credential_vault, "_vault_path", lambda: tmp_path / "credentials.enc")
     return config
 

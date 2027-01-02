@@ -602,6 +602,7 @@ def test_receiver_install_error_redacts_token(monkeypatch, tmp_path):
             models_path=tmp_path,
             allow_private_download_urls=False,
             remote_worker_auto_transfer_enabled=True,
+            multiuser=True,
             remote_workers_enabled=True,
             remote_worker_allowed_transfer_hosts=["primary"],
             remote_worker_hostname_addresses={"primary": ["192.168.1.100"]},
@@ -680,6 +681,7 @@ def test_receiver_refuses_to_reuse_cancelling_install(monkeypatch):
                 configuration=SimpleNamespace(
                     allow_private_download_urls=False,
                     remote_worker_auto_transfer_enabled=True,
+                    multiuser=True,
                     remote_workers_enabled=True,
                     remote_worker_allowed_transfer_hosts=["worker"],
                     remote_worker_hostname_addresses={"worker": ["192.168.1.101"]},
@@ -705,6 +707,7 @@ def test_independent_primaries_cancel_only_their_own_transfer_request(
     services = SimpleNamespace(
         configuration=SimpleNamespace(
             models_path=tmp_path,
+            multiuser=True,
             remote_workers_enabled=True,
             remote_worker_auto_transfer_enabled=True,
             remote_worker_allowed_transfer_hosts=["192.168.1.10", "192.168.1.11"],

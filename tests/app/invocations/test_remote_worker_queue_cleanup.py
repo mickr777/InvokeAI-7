@@ -1250,10 +1250,11 @@ def test_dispatch_missing_model_respects_admin_transfer_permission(monkeypatch, 
     monkeypatch.setattr(client, "list_models", Mock(return_value=[]))
     services = SimpleNamespace(
         configuration=SimpleNamespace(
-            multiuser=False,
+            multiuser=True,
             remote_workers_enabled=True,
             remote_worker_auto_transfer_enabled=admin_enabled,
-        )
+        ),
+        users=SimpleNamespace(get=Mock(return_value=SimpleNamespace(is_active=True))),
     )
     item = SimpleNamespace(item_id=1, user_id="user-1")
     settings = _pool_settings(
@@ -4232,6 +4233,7 @@ def test_peer_policy_rejection_settles_or_recovers(alternate_worker_environment,
 
     approved_address = "192.168.10.20"
     config = SimpleNamespace(
+        multiuser=True,
         remote_workers_enabled=outcome != "disabled",
         remote_worker_allowed_urls=[env.first.url, env.second.url],
         remote_worker_hostname_addresses={

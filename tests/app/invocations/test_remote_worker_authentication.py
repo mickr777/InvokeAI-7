@@ -22,6 +22,7 @@ def approved_worker(monkeypatch):
     from invokeai.app.services.config.config_default import InvokeAIAppConfig
 
     config = InvokeAIAppConfig(
+        multiuser=True,
         remote_workers_enabled=True,
         remote_worker_allowed_urls=["https://worker"],
         remote_worker_hostname_addresses={"worker": ["192.168.1.100"]},
@@ -488,8 +489,9 @@ def test_noncanonical_saved_credentials_report_login_required(monkeypatch):
 
     monkeypatch.setattr(
         "invokeai.app.api.routers.remote_workers.get_config",
-        lambda: SimpleNamespace(multiuser=False),
+        lambda: SimpleNamespace(multiuser=True),
     )
+    monkeypatch.setattr("invokeai.app.api.routers.remote_workers.resolve_authorized_user", lambda user: user)
     availability = _probe_remote_worker(SimpleNamespace(user_id="alice"), "http://worker")
 
     assert availability.status == "login_required"

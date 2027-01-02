@@ -23,7 +23,11 @@ def test_master_switch_defaults_to_disabled(multiuser, mode):
     with pytest.raises(RemoteWorkersDisabledError, match="disabled by the administrator"):
         require_remote_workers_enabled(config)
     config.remote_workers_enabled = True
-    require_remote_workers_enabled(config)
+    if multiuser:
+        require_remote_workers_enabled(config)
+    else:
+        with pytest.raises(RemoteWorkersDisabledError, match="require authentication"):
+            require_remote_workers_enabled(config)
 
 
 def test_missing_or_non_boolean_switch_fails_closed():
@@ -40,6 +44,7 @@ def test_missing_or_non_boolean_switch_fails_closed():
 def remote_api(monkeypatch):
     config = DefaultInvokeAIAppConfig(remote_workers_enabled=False)
     monkeypatch.setattr(api, "get_config", lambda: config)
+    monkeypatch.setattr(api, "resolve_authorized_user", lambda user: user)
     app = FastAPI()
     app.include_router(api.remote_workers_router, prefix="/api")
 
@@ -73,8 +78,11 @@ ROUTES = [
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES)
-def test_disabled_api_rejects_requests_before_side_effects(remote_api, monkeypatch, method, path, body):
+@pytest.mark.parametrize("reason", ["disabled", "unauthenticated"])
+def test_disabled_api_rejects_requests_before_side_effects(remote_api, monkeypatch, method, path, body, reason):
     config, client = remote_api
+    config.remote_workers_enabled = reason == "unauthenticated"
+    config.multiuser = reason != "unauthenticated"
     config.remote_worker_security_mode = "trusted_lan"
     effects = []
     for module, name in (
@@ -96,7 +104,11 @@ def test_disabled_api_rejects_requests_before_side_effects(remote_api, monkeypat
     assert response.status_code == 403
     assert response.json()["detail"] == {
         "code": "remote_workers_disabled",
-        "message": "Remote Workers are disabled by the administrator.",
+        "message": (
+            "Remote Workers are disabled by the administrator."
+            if reason == "disabled"
+            else "Remote Workers require authentication (multiuser: true)."
+        ),
     }
     assert all(not effect.called for effect in effects)
 
@@ -216,3 +228,25 @@ def test_settings_write_cannot_change_or_persist_admin_transfer_permission(remot
     assert "admin_auto_transfer_enabled" not in preferences
     monkeypatch.setattr(credential_vault, "get_saved_settings", Mock(return_value=preferences))
     assert client.get("/api/v1/remote_workers/settings").json()["adminAutoTransferEnabled"] is False
+
+
+@pytest.mark.parametrize("multiuser", [None, False, "true", 1])
+def test_missing_or_non_boolean_authentication_fails_closed(multiuser):
+    with pytest.raises(RemoteWorkersDisabledError, match="require authentication"):
+        require_remote_workers_enabled(SimpleNamespace(remote_workers_enabled=True, multiuser=multiuser))
+    with pytest.raises(RemoteWorkersDisabledError, match="require authentication"):
+        require_remote_workers_enabled(SimpleNamespace(remote_workers_enabled=True))
+
+
+def test_account_operation_refuses_single_user_before_resolving_account(remote_api, monkeypatch):
+    from fastapi import HTTPException
+
+    config, _ = remote_api
+    config.remote_workers_enabled = True
+    config.multiuser = False
+    resolve = Mock(side_effect=AssertionError("Unauthenticated account must not be resolved"))
+    monkeypatch.setattr(api, "resolve_authorized_user", resolve)
+    with pytest.raises(HTTPException) as error:
+        api._authorize_remote_account(SimpleNamespace(user_id="system"))
+    assert error.value.status_code == 401
+    resolve.assert_not_called()

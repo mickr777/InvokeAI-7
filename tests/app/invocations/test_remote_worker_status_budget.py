@@ -110,10 +110,11 @@ def test_credential_invalidation_cannot_cache_old_inflight_result():
 @pytest.fixture
 def status_api(monkeypatch):
     config = DefaultInvokeAIAppConfig(
-        multiuser=False, remote_workers_enabled=True, remote_worker_allowed_urls=[key()[1]]
+        multiuser=True, remote_workers_enabled=True, remote_worker_allowed_urls=[key()[1]]
     )
     budget = api._StatusProbeBudget()
     monkeypatch.setattr(api, "get_config", lambda: config)
+    monkeypatch.setattr(api, "resolve_authorized_user", lambda user: user)
     monkeypatch.setattr(api, "_status_probes", budget)
     check = Mock(return_value=online())
     monkeypatch.setattr(api, "_probe_remote_worker", check)

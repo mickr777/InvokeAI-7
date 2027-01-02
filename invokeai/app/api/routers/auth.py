@@ -202,7 +202,7 @@ def get_setup_status() -> SetupStatusResponse:
         return SetupStatusResponse(
             setup_required=False,
             multiuser_enabled=False,
-            remote_workers_enabled=config.remote_workers_enabled,
+            remote_workers_enabled=False,
             strict_password_checking=config.strict_password_checking,
             remember_me_days=config.remember_me_token_days,
             admin_email=None,

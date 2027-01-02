@@ -1,12 +1,16 @@
+from types import SimpleNamespace
+
 import pytest
 from pydantic import ValidationError
 
 from invokeai.app.services.config.config_default import (
     CONFIG_SCHEMA_VERSION,
     DefaultInvokeAIAppConfig,
+    get_config,
     load_config_from_root,
 )
 from invokeai.app.util.remote_worker_security import RemoteWorkerPolicyError, WorkerDestinationPolicy
+from invokeai.frontend.cli.arg_parser import InvokeAIArgs
 
 
 def test_config_merge_rejects_incompatible_hostname_pins_before_mutation():
@@ -26,6 +30,7 @@ def test_config_merge_rejects_incompatible_hostname_pins_before_mutation():
 
 
 def test_yaml_worker_policy_loads_with_valid_environment_override(monkeypatch, tmp_path):
+    monkeypatch.setenv("INVOKEAI_MULTIUSER", "true")
     monkeypatch.delenv("INVOKEAI_REMOTE_WORKER_ALLOWED_URLS", raising=False)
     monkeypatch.setenv(
         "INVOKEAI_REMOTE_WORKER_HOSTNAME_ADDRESSES",
@@ -50,6 +55,7 @@ def test_yaml_worker_policy_loads_with_valid_environment_override(monkeypatch, t
 
 
 def test_yaml_worker_policy_rejects_incompatible_environment_override(monkeypatch, tmp_path):
+    monkeypatch.setenv("INVOKEAI_MULTIUSER", "true")
     monkeypatch.delenv("INVOKEAI_REMOTE_WORKER_ALLOWED_URLS", raising=False)
     monkeypatch.setenv(
         "INVOKEAI_REMOTE_WORKER_HOSTNAME_ADDRESSES",
@@ -166,3 +172,104 @@ def test_disabled_environment_override_preserves_dormant_file_policy(monkeypatch
     monkeypatch.delenv("INVOKEAI_REMOTE_WORKERS_ENABLED")
     with pytest.raises(RuntimeError, match="explicit address pins"):
         load_config_from_root(tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["restricted", "trusted_lan"])
+def test_primary_authentication_required_when_enabling_or_disabling_login(mode):
+    config = DefaultInvokeAIAppConfig(multiuser=False, remote_worker_security_mode=mode)
+    original = config.model_dump()
+    original_fields = config.model_fields_set.copy()
+    with pytest.raises(RemoteWorkerPolicyError, match="require authentication"):
+        config.update_config({"remote_workers_enabled": True, "max_queue_history": 22})
+    assert config.model_dump() == original
+    assert config.model_fields_set == original_fields
+
+    config.update_config({"remote_workers_enabled": True, "multiuser": True})
+    assert config.remote_workers_enabled and config.multiuser
+    original = config.model_dump()
+    original_fields = config.model_fields_set.copy()
+    with pytest.raises(RemoteWorkerPolicyError, match="require authentication"):
+        config.update_config({"multiuser": False, "max_queue_history": 23})
+    assert config.model_dump() == original
+    assert config.model_fields_set == original_fields
+
+    config.update_config({"remote_workers_enabled": False, "multiuser": False})
+    assert not config.remote_workers_enabled and not config.multiuser
+    config.update_config({"max_queue_history": 24})
+    assert config.max_queue_history == 24
+
+
+@pytest.mark.parametrize(
+    "file_enabled,file_multiuser,env_enabled,env_multiuser,accepted",
+    [
+        (True, False, None, None, False),
+        (True, True, None, "false", False),
+        (False, False, "true", None, False),
+        (True, False, None, "true", True),
+        (True, False, "false", None, True),
+        (False, False, None, None, True),
+        (True, True, None, None, True),
+        (False, True, None, None, True),
+        (False, True, "true", None, True),
+        (True, False, "true", "true", True),
+    ],
+)
+def test_effective_yaml_and_environment_authentication(
+    monkeypatch, tmp_path, file_enabled, file_multiuser, env_enabled, env_multiuser, accepted
+):
+    for key, value in (("INVOKEAI_REMOTE_WORKERS_ENABLED", env_enabled), ("INVOKEAI_MULTIUSER", env_multiuser)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    path = tmp_path / "invokeai.yaml"
+    text = (
+        f"schema_version: {CONFIG_SCHEMA_VERSION}\n"
+        f"remote_workers_enabled: {str(file_enabled).lower()}\n"
+        f"multiuser: {str(file_multiuser).lower()}\n"
+    )
+    path.write_text(text, encoding="utf-8")
+    if accepted:
+        config = load_config_from_root(tmp_path)
+        assert config.remote_workers_enabled is (file_enabled if env_enabled is None else env_enabled == "true")
+        assert config.multiuser is (file_multiuser if env_multiuser is None else env_multiuser == "true")
+    else:
+        with pytest.raises(RemoteWorkerPolicyError, match="require authentication"):
+            load_config_from_root(tmp_path)
+    assert path.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("multiuser", ["true", "false"])
+def test_environment_only_primary_authentication(monkeypatch, tmp_path, multiuser):
+    monkeypatch.setenv("INVOKEAI_REMOTE_WORKERS_ENABLED", "true")
+    monkeypatch.setenv("INVOKEAI_MULTIUSER", multiuser)
+    if multiuser == "true":
+        assert load_config_from_root(tmp_path).remote_workers_enabled
+    else:
+        with pytest.raises(RemoteWorkerPolicyError, match="require authentication"):
+            load_config_from_root(tmp_path)
+
+
+@pytest.mark.parametrize("environment", [None, "true", "false"])
+def test_server_startup_validates_effective_authentication(monkeypatch, tmp_path, environment):
+    monkeypatch.delenv("INVOKEAI_REMOTE_WORKERS_ENABLED", raising=False)
+    if environment is None:
+        monkeypatch.delenv("INVOKEAI_MULTIUSER", raising=False)
+    else:
+        monkeypatch.setenv("INVOKEAI_MULTIUSER", environment)
+    monkeypatch.setattr(InvokeAIArgs, "did_parse", True)
+    monkeypatch.setattr(InvokeAIArgs, "args", SimpleNamespace(root=tmp_path, config_file=None))
+    (tmp_path / "invokeai.yaml").write_text(
+        f"schema_version: {CONFIG_SCHEMA_VERSION}\nremote_workers_enabled: true\nmultiuser: false\n",
+        encoding="utf-8",
+    )
+    get_config.cache_clear()
+    try:
+        if environment == "true":
+            config = get_config()
+            assert config.remote_workers_enabled and config.multiuser
+        else:
+            with pytest.raises(RemoteWorkerPolicyError, match="require authentication"):
+                get_config()
+    finally:
+        get_config.cache_clear()

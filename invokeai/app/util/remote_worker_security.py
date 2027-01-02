@@ -37,13 +37,20 @@ class RemoteWorkerPolicyError(ValueError):
 
 
 class RemoteWorkersDisabledError(RemoteWorkerPolicyError):
-    """The administrator has disabled Remote Workers on this instance."""
+    """Remote Workers is disabled or its authentication prerequisite is unmet."""
+
+
+def validate_remote_worker_authentication(config: object) -> None:
+    """An enabled instance must require authentication, in either network security mode."""
+    if getattr(config, "remote_workers_enabled", False) is True and getattr(config, "multiuser", False) is not True:
+        raise RemoteWorkersDisabledError("Remote Workers require authentication (multiuser: true).")
 
 
 def require_remote_workers_enabled(config: object) -> None:
-    """Fail closed independently of user settings, authentication and LAN policy."""
+    """Fail closed unless Remote Workers and authentication are enabled by the administrator."""
     if getattr(config, "remote_workers_enabled", False) is not True:
         raise RemoteWorkersDisabledError("Remote Workers are disabled by the administrator.")
+    validate_remote_worker_authentication(config)
 
 
 class RemoteModelTransfersDisabledError(RemoteWorkerPolicyError):

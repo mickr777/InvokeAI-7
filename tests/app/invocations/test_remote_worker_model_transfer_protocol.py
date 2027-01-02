@@ -33,6 +33,7 @@ def config(tmp_path):
     return SimpleNamespace(
         models_path=tmp_path,
         remote_worker_auto_transfer_enabled=True,
+        multiuser=True,
         remote_workers_enabled=True,
         remote_worker_allowed_transfer_hosts=["127.0.0.1"],
         remote_worker_hostname_addresses={},
