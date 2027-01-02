@@ -1322,13 +1322,14 @@ def test_unresolved_enqueue_preserves_inputs_and_prevents_fallback(monkeypatch, 
     )
 
     client = RemoteInvokeClient(RemoteConfig(base_url=worker.url, user_id="user-1"))
+    monkeypatch.setattr(client, "_login", lambda: setattr(client, "_token", "test-token"))
 
     post_attempts = []
     receipt_lookups = []
 
     def request_raw(method, path, body=None, **kwargs):
         if method == "GET" and path == "/api/v1/auth/status":
-            return b'{"multiuser_enabled": false}'
+            return b'{"multiuser_enabled": true, "setup_required": false}'
 
         if method == "POST" and path.endswith("/enqueue_batch"):
             post_attempts.append(body)
@@ -1506,9 +1507,10 @@ def enqueue_edge_transport(monkeypatch):
 
     def build(*responses):
         client = RemoteInvokeClient(RemoteConfig(base_url="http://worker.test", user_id="user-1"))
+        monkeypatch.setattr(client, "_login", lambda: setattr(client, "_token", "test-token"))
         transport = Mock(
             side_effect=[
-                b'{"multiuser_enabled": false}',
+                b'{"multiuser_enabled": true, "setup_required": false}',
                 *responses,
             ]
         )
@@ -4093,8 +4095,7 @@ def test_permanent_availability_rejection_settles_or_wakes_alternate(
     monkeypatch.setattr(worker_pool, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=Mock()))
     client = RemoteInvokeClient(RemoteConfig(base_url=env.first.url))
     client._auth_checked = True
-    client._multiuser = status == 401
-    client._token = "expired" if status == 401 else ""
+    client._token = "expired" if status == 401 else "valid-test-token"
     monkeypatch.setattr(client, "_load_credentials", lambda: RemoteCredentials("test@example.test", "test-password"))
     calls = []
 
@@ -4243,6 +4244,7 @@ def test_peer_policy_rejection_settles_or_recovers(alternate_worker_environment,
     monkeypatch.setattr(config_default, "get_config", lambda: config)
     client = RemoteInvokeClient(RemoteConfig(base_url=env.first.url))
     client._auth_checked = True
+    client._token = "valid-test-token"
     other = Mock()
     monkeypatch.setattr(remote_nodes, "_remote_client", lambda url, *_: client if url == env.first.url else other)
 

@@ -230,7 +230,6 @@ class RemoteInvokeClient:
         self.config = config
         self.request_timeout_seconds = request_timeout_seconds
         self._auth_checked = False
-        self._multiuser = False
         self._token = ""
         self.authorize_login: Callable[[], None] | None = None
 
@@ -393,30 +392,30 @@ class RemoteInvokeClient:
 
         try:
             data = json.loads(raw.decode("utf-8"))
-            token = str(data.get("token", "")).strip() if isinstance(data, dict) else ""
+            token = data.get("token") if isinstance(data, dict) else None
         except Exception as exc:
             raise RemoteInvokeError("Remote InvokeAI login returned invalid JSON") from exc
-        if not token:
-            raise RemoteInvokeError("Remote InvokeAI login succeeded but did not return a token")
-        self._token = token
+        if not isinstance(token, str) or not token.strip():
+            raise RemoteWorkerAuthenticationError("Remote InvokeAI login succeeded but did not return a token")
+        self._token = token.strip()
 
     def _ensure_auth_mode(self) -> None:
         if self._auth_checked:
-            if self._multiuser and not self._token:
+            if not self._token:
                 self._login()
             return
 
-        # Determine authentication mode from the status response, not endpoint availability.
+        # Never send credentials or job data until the worker explicitly confirms
+        # that authentication is enabled and initial setup is complete.
         try:
             raw = self._request_raw("GET", "/api/v1/auth/status", include_auth=False)
         except urllib.error.HTTPError as exc:
-            # A missing status endpoint is treated as single-user mode.
             if exc.code in (404, 405):
                 exc.close()
-                self._multiuser = False
-                self._auth_checked = True
-                self._token = ""
-                return
+                raise RemoteWorkerAuthenticationError(
+                    f"Remote InvokeAI authentication status is unavailable (HTTP {exc.code}); "
+                    "Remote Workers require an authenticated worker."
+                ) from exc
             detail = _read_error_detail(exc)
             raise RemoteInvokeError(
                 f"Could not determine remote InvokeAI authentication mode: HTTP {exc.code} from "
@@ -426,18 +425,23 @@ class RemoteInvokeClient:
         try:
             status = json.loads(raw.decode("utf-8"))
         except Exception as exc:
-            raise RemoteInvokeError("Remote InvokeAI auth status returned invalid JSON") from exc
-        if not isinstance(status, dict) or "multiuser_enabled" not in status:
-            raise RemoteInvokeError("Remote InvokeAI auth status did not include the v7 'multiuser_enabled' field")
-
-        self._multiuser = bool(status.get("multiuser_enabled"))
-        if self._multiuser and bool(status.get("setup_required")):
+            raise RemoteWorkerAuthenticationError("Remote InvokeAI auth status returned invalid JSON") from exc
+        if not isinstance(status, dict) or type(status.get("multiuser_enabled")) is not bool:
+            raise RemoteWorkerAuthenticationError(
+                "Remote InvokeAI auth status did not include a valid multiuser_enabled field"
+            )
+        if status["multiuser_enabled"] is not True:
+            raise RemoteWorkerAuthenticationError(
+                "Remote Workers require authentication on the worker; single-user mode is unsupported."
+            )
+        if type(status.get("setup_required")) is not bool:
+            raise RemoteWorkerAuthenticationError("Remote InvokeAI auth status did not include a valid setup_required field")
+        if status["setup_required"]:
             raise RemoteWorkerAuthenticationError(
                 f"Remote InvokeAI at {self.config.base_url} has multi-user mode enabled but initial admin setup is still required"
             )
+        self._login()
         self._auth_checked = True
-        if self._multiuser and not self._token:
-            self._login()
 
     def _request(
         self,
@@ -464,9 +468,9 @@ class RemoteInvokeClient:
                 check_canceled=check_canceled,
             )
         except urllib.error.HTTPError as exc:
-            # In multi-user mode, a 401 usually means the cached JWT expired. Re-login
+            # A 401 usually means the cached JWT expired. Re-login
             # once and replay the exact request. Do not loop indefinitely on bad credentials.
-            if exc.code == 401 and self._multiuser:
+            if exc.code == 401:
                 exc.close()
                 self._token = ""
                 self._login()

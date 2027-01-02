@@ -179,7 +179,7 @@ def test_status_probe_refuses_revoked_authenticated_request(
         if path == "/api/v1/auth/status":
             if timing == "auth_status":
                 revoke()
-            return b'{"multiuser_enabled": true}'
+            return b'{"multiuser_enabled": true, "setup_required": false}'
         assert timing == "cached", "Revoked primary account attempted remote authentication or execution"
         if path == "/api/v1/auth/login":
             return b'{"token": "worker-token"}'
