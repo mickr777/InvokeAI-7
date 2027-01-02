@@ -83,9 +83,9 @@ class InvokeAIAppConfig(BaseSettings):
     Typically, you won't need to interact with this class directly. Instead, use the `get_config` function from `invokeai.app.services.config` to get a singleton config object.
 
     Attributes:
-        remote_workers_enabled: Enable Remote Workers on this instance (disabled by default).
+        remote_workers_enabled: Enable Remote Workers on this instance. Requires authentication; disabled by default.
         remote_worker_auto_transfer_enabled: Permit automatic Remote Worker model transfers on this instance.
-        remote_worker_security_mode: Administrator-selected Remote Worker destination policy, independent of authentication.
+        remote_worker_security_mode: Administrator-selected Remote Worker destination policy. Authentication is required in both modes.
         remote_worker_allowed_transfer_hosts: Administrator-approved incoming model transfer source hosts.
         remote_worker_model_transfer_host: Administrator-controlled advertised model transfer host.
         remote_worker_allowed_urls: Exact administrator-approved Remote Worker base URLs.
@@ -330,7 +330,7 @@ class InvokeAIAppConfig(BaseSettings):
 
     # REMOTE WORKERS
     remote_workers_enabled: bool = Field(
-        default=False, description="Enable Remote Workers on this instance. Disabled by default; applies independently of authentication and destination policy."
+        default=False, description="Enable Remote Workers on this instance. Requires authentication (multiuser: true). Disabled by default."
     )
     remote_worker_auto_transfer_enabled: bool = Field(
         default=False, description="Permit automatic Remote Worker model transfers to and from this instance. Requires remote_workers_enabled. Disabled by default."
