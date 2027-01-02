@@ -79,7 +79,9 @@ def environment(tmp_path, monkeypatch):
         return SimpleNamespace(video_name="primary.mp4")
 
     services = SimpleNamespace(
-        configuration=SimpleNamespace(multiuser=False, outputs_path=tmp_path),
+        configuration=SimpleNamespace(multiuser=True, outputs_path=tmp_path),
+        users=SimpleNamespace(get=Mock(return_value=SimpleNamespace(is_active=True, is_admin=False))),
+        board_access=SimpleNamespace(require=Mock()),
         session_queue=SimpleNamespace(get_queue_item=Mock(return_value=SimpleNamespace(status="in_progress"))),
         videos=SimpleNamespace(create=Mock(side_effect=create_video)),
         images=SimpleNamespace(create=Mock()),

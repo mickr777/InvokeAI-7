@@ -343,10 +343,12 @@ def test_remote_worker_settings_are_not_saved_in_png_provenance(real_image_servi
 
     service, _records, storage = real_image_service
     services = service._ImageService__invoker.services
-    services.configuration.multiuser = False
+    services.configuration.multiuser = remote
+    if remote:
+        services.users.get.return_value = SimpleNamespace(is_active=True, is_admin=False)
     services.images = service
     item = SimpleNamespace(
-        user_id=None,
+        user_id="remote-owner" if remote else None,
         project_id=None,
         session_id=None,
         session=session,

@@ -1,7 +1,7 @@
 ---
 title: Remote Workers
 description: Configure other InvokeAI instances on your network to render alongside, or instead of, the primary server.
-lastUpdated: 2026-12-25
+lastUpdated: 2027-01-02
 ---
 
 Remote Workers let one InvokeAI instance (the **primary**) dispatch generation work to other InvokeAI instances (the **workers**) on your network. You can use remote GPUs alongside the primary GPU(s), or reserve a queue item exclusively for remote execution. Jobs remain in the primary's normal queue, and completed media is imported back into the primary.
@@ -10,6 +10,7 @@ Remote Workers are optional. When disabled, new invocations use normal local exe
 
 ## Before you begin
 
+- Enable authentication (`multiuser: true`) on the primary and every worker, and complete initial account setup. Remote Workers does not support unauthenticated single-user mode, even for personal installations.
 - Run compatible InvokeAI builds on the primary and every worker. Any custom nodes used by the workflow must also be installed on the workers.
 - Ensure the primary can reach each worker over your network. For automatic model transfers, workers must also be able to reach the primary.
 - Configure each worker's generation devices and model storage as needed. A worker can use one GPU or several GPUs.
@@ -31,7 +32,7 @@ remote_worker_security_mode: trusted_lan
 remote_worker_auto_transfer_enabled: false
 ```
 
-An empty `remote_worker_allowed_urls` list in this mode permits eligible private IPv4 (RFC 1918) and unique-local IPv6 destinations. A nonempty list takes precedence. Use this mode only where users and network hosts are trusted; keep multi-user authentication enabled.
+An empty `remote_worker_allowed_urls` list in this mode permits eligible private IPv4 (RFC 1918) and unique-local IPv6 destinations. A nonempty list takes precedence. Use this mode only where users and network hosts are trusted. Authentication remains mandatory.
 
 **Restricted mode** — the default policy. The primary must explicitly approve each worker's base URL. An empty list denies all outgoing worker destinations. For example, on the primary:
 
@@ -143,7 +144,7 @@ Alternatively, `generation_devices: auto` uses the available CUDA generation dev
    ```
 
 4. Click **Done editing addresses** to validate and save the list. Until the primary accepts it, the previous addresses remain active. A rejected save leaves the draft and an error in the editor; correct it or click **Cancel**. Default HTTP/HTTPS ports are normalized, while base paths remain case-sensitive. If model transfers are permitted, the same editor includes the optional primary transfer host. Edit both addresses before clicking **Done editing addresses** to save them together. Turning distributed rendering off does not require repairing previously approved addresses; they remain inactive preferences and must be authorized again before rendering is enabled.
-5. Expand a worker's settings to give it a recognizable name, and, if that worker requires multi-user authentication, enter **your account's username or email and password on that worker** and click **Save login**.
+5. Expand a worker's settings to give it a recognizable name, and enter **your account's username or email and password on that worker** and click **Save login**.
 6. Choose a **Dispatch** mode and submit generations normally.
 
 ![Remote Workers panel showing configured worker settings](https://github.com/user-attachments/assets/2cb29e51-fab4-43e5-8337-d5b4d2f499d0)

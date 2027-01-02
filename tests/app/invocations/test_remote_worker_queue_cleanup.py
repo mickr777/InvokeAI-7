@@ -1839,6 +1839,8 @@ def test_partial_remote_import_does_not_regenerate(pool_environment, monkeypatch
     queue = env.services.session_queue
 
     env.queue_item.project_id = "project-1"
+    env.services.configuration.multiuser = True
+    env.services.users = SimpleNamespace(get=Mock(return_value=SimpleNamespace(is_active=True, is_admin=False)))
 
     saved_image = SimpleNamespace(
         image_name="primary-first.png",
@@ -1921,6 +1923,8 @@ def test_cancel_after_first_media_save(pool_environment, monkeypatch):
     client = env.client
     queue = env.services.session_queue
     env.queue_item.project_id = "project-1"
+    env.services.configuration.multiuser = True
+    env.services.users = SimpleNamespace(get=Mock(return_value=SimpleNamespace(is_active=True, is_admin=False)))
 
     def save_then_cancel(**_kwargs):
         env.local_status[0] = "canceled"

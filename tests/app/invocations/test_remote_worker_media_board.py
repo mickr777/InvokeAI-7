@@ -42,6 +42,7 @@ from invokeai.app.services.videos.videos_default import VideoService
         "database_error",
         "canvas",
         "single_user",
+        "single_user_canvas",
     ],
 )
 def test_remote_result_board_access(monkeypatch, tmp_path, media, case):
@@ -57,7 +58,7 @@ def test_remote_result_board_access(monkeypatch, tmp_path, media, case):
 
     create = Mock()
     services = SimpleNamespace(
-        configuration=SimpleNamespace(multiuser=case != "single_user", outputs_path=tmp_path),
+        configuration=SimpleNamespace(multiuser=not case.startswith("single_user"), outputs_path=tmp_path),
         users=SimpleNamespace(get=Mock(return_value=user)),
         board_access=SimpleNamespace(require=require),
         images=SimpleNamespace(create=create),
@@ -71,14 +72,15 @@ def test_remote_result_board_access(monkeypatch, tmp_path, media, case):
         "source_node_id": "output",
         "metadata": None,
         "board_id": "board-1",
-        "result_destination": "canvas" if case == "canvas" else "gallery",
+        "result_destination": "canvas" if case in {"canvas", "single_user_canvas"} else "gallery",
     }
+
+    client = Mock()
+    client.download_video.side_effect = lambda _name, destination, **kwargs: destination.write_bytes(b"video")
 
     def save():
         if media == "image":
             return remote_media.save_local_image(image=object(), **kwargs)
-        client = Mock()
-        client.download_video.side_effect = lambda _name, destination, **kwargs: destination.write_bytes(b"video")
         return remote_media.save_local_video(
             client=client,
             remote_name="remote.mp4",
@@ -86,7 +88,13 @@ def test_remote_result_board_access(monkeypatch, tmp_path, media, case):
             **kwargs,
         )
 
-    if case in {"denied", "inactive", "deleted_user", "no_user"}:
+    if case.startswith("single_user"):
+        with pytest.raises(PermissionError, match="require authentication on the primary"):
+            save()
+        create.assert_not_called()
+        services.users.get.assert_not_called()
+        client.download_video.assert_not_called()
+    elif case in {"denied", "inactive", "deleted_user", "no_user"}:
         with pytest.raises(PermissionError):
             save()
         create.assert_not_called()
@@ -98,7 +106,7 @@ def test_remote_result_board_access(monkeypatch, tmp_path, media, case):
         assert save() is create.return_value
         create.assert_called_once()
         assert create.call_args.kwargs["board_id"] == (None if case in {"missing", "canvas"} else "board-1")
-        assert create.call_args.kwargs["authorize_board"] == (case != "single_user")
+        assert create.call_args.kwargs["authorize_board"] is True
         assert create.call_args.kwargs["user_id"] == owner_id
         assert create.call_args.kwargs["project_id"] == "project-1"
         assert create.call_args.kwargs["node_id"] == "output"

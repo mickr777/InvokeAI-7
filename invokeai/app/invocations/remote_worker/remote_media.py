@@ -42,10 +42,14 @@ def progress_image_from_remote(preview: dict[str, Any]) -> ProgressImage | None:
         return None
 
 
+def _require_authenticated_primary(services: Any) -> None:
+    if getattr(services.configuration, "multiuser", False) is not True:
+        raise PermissionError("Remote Workers require authentication on the primary to import media")
+
+
 def _resolve_background_save_board(services: Any, user_id: str | None, board_id: str | None) -> str | None:
     """Authorize the queue owner and preserve generated media if its destination board no longer exists."""
-    if not getattr(services.configuration, "multiuser", False):
-        return board_id
+    _require_authenticated_primary(services)
     if not user_id:
         raise PermissionError("Queue user is not authorized to save returned remote media")
     user = services.users.get(user_id)
@@ -85,7 +89,7 @@ def save_local_image(
         is_intermediate=result_destination == "canvas",
         image_category=ImageCategory.OTHER if result_destination == "canvas" else ImageCategory.GENERAL,
         board_id=target_board_id,
-        authorize_board=bool(getattr(services.configuration, "multiuser", False)),
+        authorize_board=True,
         metadata=metadata,
         image_origin=ResourceOrigin.INTERNAL,
         workflow=workflow_json,
@@ -112,6 +116,7 @@ def save_local_video(
 ) -> Any:
     """Stream one MP4 into staging for the native video service."""
 
+    _require_authenticated_primary(services)
     outputs_path = services.configuration.outputs_path
     if outputs_path is None:
         raise RemoteInvokeError("Primary InvokeAI has no configured outputs path for video import")
@@ -147,7 +152,7 @@ def save_local_video(
             video_origin=ResourceOrigin.INTERNAL,
             video_category=ImageCategory.OTHER if result_destination == "canvas" else ImageCategory.GENERAL,
             board_id=target_board_id,
-            authorize_board=bool(getattr(services.configuration, "multiuser", False)),
+            authorize_board=True,
             strict_provenance=True,
             is_intermediate=False,
             metadata=metadata,
