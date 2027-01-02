@@ -71,7 +71,7 @@ def test_unsupported_worker_rejected_before_credentials_or_job_data(monkeypatch,
                 client.get_current_item()
             else:
                 client.enqueue_graph({"nodes": {}, "edges": []})
-        assert not client._auth_checked
+        assert client._auth_checked_at is None
         assert "Authorization" not in client._headers()
     assert transport.call_count == 2
     credentials.assert_not_called()
@@ -92,7 +92,7 @@ def test_auth_status_transient_http_error_remains_retryable(monkeypatch, status)
     with pytest.raises(RemoteInvokeError) as caught:
         client.get_current_item()
     assert is_transient_remote_error(caught.value)
-    assert not client._auth_checked
+    assert client._auth_checked_at is None
     transport.assert_called_once_with("GET", "/api/v1/auth/status", include_auth=False)
     credentials.assert_not_called()
 
@@ -120,7 +120,7 @@ def test_invalid_login_token_never_authorizes_worker_requests(monkeypatch, token
     with pytest.raises(RemoteWorkerAuthenticationError, match="did not return a token"):
         client.get_current_item()
     assert calls == [("GET", "/api/v1/auth/status"), ("POST", "/api/v1/auth/login")]
-    assert not client._auth_checked
+    assert client._auth_checked_at is None
     assert not client._token
 
 
@@ -190,7 +190,7 @@ def test_owner_revocation_blocks_login_at_password_boundary(monkeypatch, revoked
     monkeypatch.setattr(credential_vault, "get_saved_credentials", load)
     monkeypatch.setattr(client, "_request_raw", request)
     if revoked_during == "token_refresh":
-        client._auth_checked = True
+        client._auth_checked_at = 1.0
         active = False
 
     with pytest.raises(RemoteInvokeError, match="owner revoked"):
@@ -270,6 +270,7 @@ def test_removing_credentials_does_not_prevent_cancel_with_existing_token(monkey
     assert calls == [
         ("GET", "/api/v1/auth/status"),
         ("POST", "/api/v1/auth/login"),
+        ("GET", "/api/v1/auth/status"),
         ("PUT", "/api/v1/queue/default/i/7/cancel"),
     ]
 
@@ -323,7 +324,7 @@ def test_https_request_uses_default_certificate_verification(monkeypatch, approv
     monkeypatch.setattr(client, "_login", lambda: setattr(client, "_token", "test-token"))
     client._ensure_auth_mode()
 
-    assert client._auth_checked
+    assert client._auth_checked_at is not None
     assert client._headers()["Authorization"] == "Bearer test-token"
 
 
@@ -397,7 +398,7 @@ def test_authenticated_redirect_stays_on_worker_origin(monkeypatch, approved_wor
 
 def test_streamed_video_preserves_authentication_retry(monkeypatch, approved_worker, tmp_path):
     client = RemoteInvokeClient(RemoteConfig(base_url="https://worker", user_id="alice"))
-    client._auth_checked = True
+    client._auth_checked_at = 1.0
     client._token = "expired-token"
 
     destination = tmp_path / "video.mp4"
@@ -406,6 +407,16 @@ def test_streamed_video_preserves_authentication_retry(monkeypatch, approved_wor
     def https_open(handler, request):
         token = request.get_header("Authorization")
         seen.append(token)
+        if request.full_url.endswith("/api/v1/auth/status"):
+            assert token is None
+            response = addinfourl(
+                io.BytesIO(b'{"multiuser_enabled": true, "setup_required": false}'),
+                Message(),
+                request.full_url,
+                200,
+            )
+            response.msg = "OK"
+            return response
 
         if token == "Bearer expired-token":
             response = addinfourl(
@@ -437,7 +448,9 @@ def test_streamed_video_preserves_authentication_retry(monkeypatch, approved_wor
 
     assert destination.read_bytes() == b"complete video"
     assert seen == [
+        None,
         "Bearer expired-token",
+        None,
         "Bearer renewed-token",
     ]
 

@@ -1778,7 +1778,7 @@ def _cancel_remote(
 
     for _ in range(61):
         try:
-            item = client.get_item(remote_item_id, "default")
+            item = client.get_item(remote_item_id, "default", monitoring=True)
         except Exception:
             return None
 
@@ -1964,7 +1964,11 @@ def _monitor_admitted_remote_job(
                 )
         else:
             try:
-                item = client.get_item(remote_item_id, "default")
+                item = client.get_item(remote_item_id, "default", monitoring=True)
+            except RemoteWorkerAuthenticationError:
+                # Do not poll indefinitely after an explicit authentication rejection.
+                # The enclosing post-admission boundary retains the uncertain outcome.
+                raise
             except Exception as exc:
                 now = time.monotonic()
                 if now - last_network_log >= 10:
@@ -2139,6 +2143,8 @@ def _monitor_admitted_remote_job(
         if remote_status in {"in_progress", "running"}:
             try:
                 preview = client.get_progress_preview(remote_item_id, "default")
+            except RemoteWorkerAuthenticationError:
+                raise
             except Exception:
                 preview = None
 

@@ -225,11 +225,16 @@ class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
+# Only periodic monitoring may reuse recent authentication-mode evidence.
+# All preparation, admission, receipt, media and mutation operations recheck.
+_AUTH_MONITOR_INTERVAL_SECONDS = 5.0
+
+
 class RemoteInvokeClient:
     def __init__(self, config: RemoteConfig, request_timeout_seconds: float = 30.0):
         self.config = config
         self.request_timeout_seconds = request_timeout_seconds
-        self._auth_checked = False
+        self._auth_checked_at: float | None = None
         self._token = ""
         self.authorize_login: Callable[[], None] | None = None
 
@@ -400,11 +405,10 @@ class RemoteInvokeClient:
         self._token = token.strip()
 
     def _ensure_auth_mode(self) -> None:
-        if self._auth_checked:
-            if not self._token:
-                self._login()
-            return
-
+        # The JWT can outlive an authentication-mode change on the worker.
+        # Invalidate mode evidence before probing, even if the probe fails.
+        self._auth_checked_at = None
+        checked_at = time.monotonic()
         # Never send credentials or job data until the worker explicitly confirms
         # that authentication is enabled and initial setup is complete.
         try:
@@ -442,8 +446,9 @@ class RemoteInvokeClient:
             raise RemoteWorkerAuthenticationError(
                 f"Remote InvokeAI at {self.config.base_url} has multi-user mode enabled but initial admin setup is still required"
             )
-        self._login()
-        self._auth_checked = True
+        if not self._token:
+            self._login()
+        self._auth_checked_at = checked_at
 
     def _request(
         self,
@@ -455,8 +460,39 @@ class RemoteInvokeClient:
         content_length: int | None = None,
         response_path: Path | None = None,
         check_canceled: Callable[[], None] | None = None,
+        *,
+        auth_verified: bool = False,
+        monitoring: bool = False,
     ) -> bytes:
-        self._ensure_auth_mode()
+        # Enqueue explicitly checks immediately before entering its ambiguous
+        # submission boundary. Every other operation checks here.
+        if not auth_verified and not (
+            monitoring
+            and self._token
+            and self._auth_checked_at is not None
+            and time.monotonic() - self._auth_checked_at < _AUTH_MONITOR_INTERVAL_SECONDS
+        ):
+            self._ensure_auth_mode()
+        try:
+            return self._request_authenticated(
+                method, path, body, json_body, content_type, content_length, response_path, check_canceled
+            )
+        except Exception:
+            # A failed request may be the first sign of a worker restart.
+            self._auth_checked_at = None
+            raise
+
+    def _request_authenticated(
+        self,
+        method: str,
+        path: str,
+        body: Any = None,
+        json_body: bool = False,
+        content_type: str | None = None,
+        content_length: int | None = None,
+        response_path: Path | None = None,
+        check_canceled: Callable[[], None] | None = None,
+    ) -> bytes:
         try:
             return self._request_raw(
                 method,
@@ -475,7 +511,7 @@ class RemoteInvokeClient:
             if exc.code == 401:
                 exc.close()
                 self._token = ""
-                self._login()
+                self._ensure_auth_mode()
                 try:
                     return self._request_raw(
                         method,
@@ -530,21 +566,41 @@ class RemoteInvokeClient:
 
             raise RemoteInvokeError(f"Remote InvokeAI returned HTTP {exc.code} for {path}: {detail[:2000]}") from exc
 
-    def _request_json_value(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+    def _request_json_value(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        auth_verified: bool = False,
+        monitoring: bool = False,
+    ) -> Any:
         body = None
         json_body = payload is not None
         if payload is not None:
             body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        raw = self._request(method, path, body=body, json_body=json_body)
+        raw = self._request(
+            method, path, body=body, json_body=json_body, auth_verified=auth_verified, monitoring=monitoring
+        )
         try:
             return json.loads(raw.decode("utf-8"))
         except Exception as exc:
+            self._auth_checked_at = None
             preview = raw[:500].decode("utf-8", errors="replace")
             raise RemoteInvokeError(f"Expected JSON from remote InvokeAI for {path}, got: {preview}") from exc
 
-    def _request_json(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        data = self._request_json_value(method, path, payload)
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        auth_verified: bool = False,
+        monitoring: bool = False,
+    ) -> dict[str, Any]:
+        data = self._request_json_value(method, path, payload, auth_verified=auth_verified, monitoring=monitoring)
         if not isinstance(data, dict):
+            self._auth_checked_at = None
             raise RemoteInvokeError(f"Expected a JSON object from remote InvokeAI for {path}")
         return data
 
@@ -573,6 +629,8 @@ class RemoteInvokeClient:
         encoded = urllib.parse.quote(str(model_hash), safe="")
         try:
             return self._request_json("GET", f"/api/v2/models/get_by_hash?hash={encoded}")
+        except RemoteWorkerAuthenticationError:
+            raise
         except RemoteInvokeError as exc:
             if "HTTP 404" in str(exc):
                 return None
@@ -752,17 +810,28 @@ class RemoteInvokeClient:
         queue_path = urllib.parse.quote(queue_id, safe="")
         self._request("DELETE", f"/api/v1/queue/{queue_path}/i/{int(item_id)}")
 
-    def get_item(self, item_id: int | str, queue_id: str = "default") -> dict[str, Any]:
+    def get_item(self, item_id: int | str, queue_id: str = "default", *, monitoring: bool = False) -> dict[str, Any]:
         expected_id = int(item_id)
-        item = self._request_json("GET", f"/api/v1/queue/{urllib.parse.quote(queue_id)}/i/{expected_id}")
+        path = f"/api/v1/queue/{urllib.parse.quote(queue_id)}/i/{expected_id}"
+        if monitoring:
+            item = self._request_json("GET", path, monitoring=True)
+        else:
+            item = self._request_json("GET", path)
         if type(item.get("item_id")) is not int or item["item_id"] != expected_id or item.get("queue_id") != queue_id:
+            self._auth_checked_at = None
             raise RemoteInvokeError("Remote response does not match the requested queue item identity")
+        # Cached polling evidence is not sufficient for result settlement.
+        # Re-read any terminal or unexpected state after a fresh check.
+        if monitoring and item.get("status") not in ("pending", "waiting", "in_progress", "running"):
+            return self.get_item(item_id, queue_id)
         return item
 
     def get_generation_worker_capacity(self) -> int:
         """Return remote generation capacity, or one if the capacity endpoint is unavailable (404/405)."""
         try:
             payload = self._request_json("GET", "/api/v1/remote_workers/capacity")
+        except RemoteWorkerAuthenticationError:
+            raise
         except RemoteInvokeError as exc:
             if "HTTP 404" in str(exc) or "HTTP 405" in str(exc):
                 return 1
@@ -780,9 +849,11 @@ class RemoteInvokeClient:
             raise RemoteInvokeError("Expected current queue item to be a JSON object or null")
         return data
 
-    def list_progress_previews(self, queue_id: str = "default") -> list[dict[str, Any]]:
+    def list_progress_previews(self, queue_id: str = "default", *, monitoring: bool = False) -> list[dict[str, Any]]:
         """Return retained progress previews for the authenticated user."""
-        data = self._request_json_value("GET", f"/api/v1/queue/{urllib.parse.quote(queue_id)}/previews")
+        data = self._request_json_value(
+            "GET", f"/api/v1/queue/{urllib.parse.quote(queue_id)}/previews", monitoring=monitoring
+        )
         if not isinstance(data, list):
             raise RemoteInvokeError("Remote progress previews endpoint did not return a JSON list")
         return [entry for entry in data if isinstance(entry, dict)]
@@ -790,7 +861,7 @@ class RemoteInvokeClient:
     def get_progress_preview(self, item_id: int, queue_id: str = "default") -> dict[str, Any] | None:
         """Return the latest retained progress preview for one remote queue item, if available."""
         wanted = int(item_id)
-        for entry in self.list_progress_previews(queue_id=queue_id):
+        for entry in self.list_progress_previews(queue_id=queue_id, monitoring=True):
             try:
                 if int(entry.get("item_id")) == wanted:
                     return entry
@@ -879,6 +950,7 @@ class RemoteInvokeClient:
                 "POST",
                 f"{queue_path}/enqueue_batch",
                 payload=payload,
+                auth_verified=True,
             )
             if result.get("requested") == 1 and result.get("enqueued") == 0 and result.get("item_ids") == []:
                 return None
@@ -925,6 +997,7 @@ class RemoteInvokeClient:
             # Only a native missing-receipt response permits replay.
             # Reuse the exact prepared graph and dispatch identity.
             if is_canceled is None or not is_canceled():
+                self._ensure_auth_mode()
                 try:
                     item_id = submit()
                 except RemoteHTTPError as exc:

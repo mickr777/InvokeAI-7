@@ -514,6 +514,32 @@ def test_failed_worker_item_keeps_remote_queue_record(pool_environment):
     env.services.session_queue.fail_queue_item.assert_not_called()
 
 
+@pytest.mark.parametrize("operation", ["queue", "preview"])
+def test_admitted_job_authentication_loss_preserves_uncertain_outcome(pool_environment, operation):
+    from invokeai.app.invocations.remote_worker.errors import RemoteWorkerAuthenticationError
+    from invokeai.app.invocations.remote_worker.remote_client import RemoteOutcomeUncertainError
+
+    env = pool_environment
+    error = RemoteWorkerAuthenticationError("Worker authentication is disabled")
+    if operation == "queue":
+        env.client.get_item.side_effect = error
+    else:
+        env.client.get_item.return_value = {"status": "in_progress"}
+        env.client.get_progress_preview.side_effect = error
+
+    with pytest.raises(RemoteOutcomeUncertainError, match="authentication is disabled"):
+        env.run()
+
+    env.dispatch.assert_called_once()
+    env.client.get_item.assert_called_once()
+    env.importer.assert_not_called()
+    env.client.cancel_queue_item.assert_not_called()
+    env.client.delete_queue_item.assert_not_called()
+    env.client.delete_image.assert_not_called()
+    env.client.delete_video.assert_not_called()
+    env.services.session_queue.complete_queue_item.assert_not_called()
+
+
 def test_remote_oom_marks_local_item_failed_instead_of_requeueing(pool_environment):
     env = pool_environment
     env.client.get_item.return_value = {
@@ -966,7 +992,7 @@ def test_shutdown_cancels_a_running_remote_job(monkeypatch, pool_environment):
     pool = worker_pool._RemoteWorkerPool(services, "default", "alice")
     polling = threading.Event()
 
-    def remote_status(*_args):
+    def remote_status(*_args, **_kwargs):
         polling.set()
         return {"status": "canceled" if env.local_status[0] == "canceled" else "in_progress"}
 
@@ -1509,12 +1535,20 @@ def enqueue_edge_transport(monkeypatch):
     def build(*responses):
         client = RemoteInvokeClient(RemoteConfig(base_url="http://worker.test", user_id="user-1"))
         monkeypatch.setattr(client, "_login", lambda: setattr(client, "_token", "test-token"))
-        transport = Mock(
-            side_effect=[
-                b'{"multiuser_enabled": true, "setup_required": false}',
-                *responses,
-            ]
-        )
+        pending = iter(responses)
+
+        def request(method, path, **kwargs):
+            if path == "/api/v1/auth/status":
+                assert method == "GET"
+                assert kwargs["include_auth"] is False
+                return b'{"multiuser_enabled": true, "setup_required": false}'
+            assert kwargs["include_auth"] is True
+            response = next(pending)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        transport = Mock(side_effect=request)
         monkeypatch.setattr(client, "_request_raw", transport)
         return client, transport
 
@@ -1552,7 +1586,7 @@ def test_enqueue_edge_legacy_worker_does_not_replay(enqueue_edge_transport, stat
     with pytest.raises(RemoteEnqueueUncertainError):
         client.enqueue_graph({"nodes": {}, "edges": []})
 
-    assert [call.args[0] for call in transport.call_args_list] == ["GET", "POST", "GET"]
+    assert [call.args[0] for call in transport.call_args_list] == ["GET", "POST", "GET", "GET"]
 
 
 @pytest.mark.parametrize(
@@ -1571,7 +1605,7 @@ def test_enqueue_edge_recovers_malformed_response(enqueue_edge_transport, invali
 
     assert client.enqueue_graph({"nodes": {}, "edges": []}) == 42
 
-    assert [call.args[0] for call in transport.call_args_list] == ["GET", "POST", "GET"]
+    assert [call.args[0] for call in transport.call_args_list] == ["GET", "POST", "GET", "GET"]
 
 
 @pytest.mark.parametrize("status", [400, 422, 429])
@@ -1612,7 +1646,7 @@ def test_maintenance_rejection_after_lost_response_is_uncertain(enqueue_edge_tra
     )
     with pytest.raises(RemoteEnqueueUncertainError):
         client.enqueue_graph({"nodes": {}, "edges": []})
-    assert [call.args[0] for call in transport.call_args_list] == ["GET", "POST", "GET", "POST"]
+    assert [call.args[0] for call in transport.call_args_list] == ["GET", "POST", "GET", "GET", "GET", "POST"]
 
 
 @pytest.mark.parametrize("eventually_accepted", [False, True])
@@ -1642,10 +1676,10 @@ def test_enqueue_edge_cancellation_prevents_replay(enqueue_edge_transport, event
         with pytest.raises(RemoteEnqueueUncertainError):
             client.enqueue_graph(graph, is_canceled=lambda: True)
 
-    expected_methods = ["GET", "POST", "GET", "GET"]
+    expected_methods = ["GET", "POST", "GET", "GET", "GET", "GET"]
 
     if not eventually_accepted:
-        expected_methods.append("GET")
+        expected_methods.extend(["GET", "GET"])
 
     assert [call.args[0] for call in transport.call_args_list] == expected_methods
 
@@ -1784,7 +1818,7 @@ def test_enqueue_conflict_does_not_adopt_unrelated_receipt(enqueue_edge_transpor
         with pytest.raises(RemoteEnqueueUncertainError):
             client.enqueue_graph({"nodes": {}, "edges": []})
 
-        assert [call.args[0] for call in transport.call_args_list] == ["GET", "POST", "GET", "POST"]
+        assert [call.args[0] for call in transport.call_args_list] == ["GET", "POST", "GET", "GET", "GET", "POST"]
 
     else:
         client, transport = enqueue_edge_transport(
@@ -4099,13 +4133,14 @@ def test_permanent_availability_rejection_settles_or_wakes_alternate(
     clock = [100.0]
     monkeypatch.setattr(worker_pool, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=Mock()))
     client = RemoteInvokeClient(RemoteConfig(base_url=env.first.url))
-    client._auth_checked = True
     client._token = "expired" if status == 401 else "valid-test-token"
     monkeypatch.setattr(client, "_load_credentials", lambda: RemoteCredentials("test@example.test", "test-password"))
     calls = []
 
     def reject(_method, path, **_kwargs):
         calls.append(path)
+        if path == "/api/v1/auth/status":
+            return b'{"multiuser_enabled": true, "setup_required": false}'
         raise urllib.error.HTTPError(
             env.first.url, status, "Rejected", {}, io.BytesIO(b'{"detail":"synthetic-secret"}')
         )
@@ -4124,11 +4159,11 @@ def test_permanent_availability_rejection_settles_or_wakes_alternate(
     try:
         env.instance._run_lane(env.first)
         execute.assert_not_called()
-        expected = ["/api/v1/queue/default/current"]
+        expected = ["/api/v1/auth/status", "/api/v1/queue/default/current"]
         if status == 401:
             # A cached JWT rejection is not terminal until the attempted
             # re-login also fails.
-            expected.append("/api/v1/auth/login")
+            expected.extend(["/api/v1/auth/status", "/api/v1/auth/login"])
         assert calls == expected
         assert "synthetic-secret" not in str(env.queue.transition_queue_item_if_status.call_args_list)
         assert "synthetic-secret" not in str(env.services.logger.warning.call_args_list)
@@ -4249,7 +4284,6 @@ def test_peer_policy_rejection_settles_or_recovers(alternate_worker_environment,
     )
     monkeypatch.setattr(config_default, "get_config", lambda: config)
     client = RemoteInvokeClient(RemoteConfig(base_url=env.first.url))
-    client._auth_checked = True
     client._token = "valid-test-token"
     other = Mock()
     monkeypatch.setattr(remote_nodes, "_remote_client", lambda url, *_: client if url == env.first.url else other)
@@ -4274,7 +4308,11 @@ def test_peer_policy_rejection_settles_or_recovers(alternate_worker_environment,
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
     sock = Mock()
     sock.getpeername.return_value = (approved_address, 80)
-    sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnull")
+    status = b'{"multiuser_enabled": true, "setup_required": false}'
+    sock.makefile.side_effect = [
+        io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(status)).encode() + b"\r\n\r\n" + status),
+        io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnull"),
+    ]
     connect = Mock(return_value=sock)
     monkeypatch.setattr(socket, "socket", connect)
 
@@ -4333,10 +4371,10 @@ def test_peer_policy_rejection_settles_or_recovers(alternate_worker_environment,
         else:
             env.instance._run_lane(env.first)
             if outcome == "dns_recovery":
-                assert probes == ["waiting"] * 33
+                assert probes == ["waiting"] * 34
                 assert wait.call_args_list == [call(2.0)] * 32
-                connect.assert_called_once()
-                sock.connect.assert_called_once_with((approved_address, 80))
+                assert connect.call_count == 2
+                assert sock.connect.call_args_list == [call((approved_address, 80))] * 2
                 execute.assert_called_once()
                 assert item.status == "completed"
             else:
