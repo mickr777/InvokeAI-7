@@ -189,7 +189,10 @@ def worker_server(request, tmp_path, monkeypatch):
 
 def _config(monkeypatch, urls, pins=None):
     config = InvokeAIAppConfig(
-        multiuser=True, remote_workers_enabled=True, remote_worker_allowed_urls=urls, remote_worker_hostname_addresses=pins or {}
+        multiuser=True,
+        remote_workers_enabled=True,
+        remote_worker_allowed_urls=urls,
+        remote_worker_hostname_addresses=pins or {},
     )
     monkeypatch.setattr(config_default, "get_config", lambda: config)
 

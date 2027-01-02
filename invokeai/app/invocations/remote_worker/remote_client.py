@@ -435,7 +435,9 @@ class RemoteInvokeClient:
                 "Remote Workers require authentication on the worker; single-user mode is unsupported."
             )
         if type(status.get("setup_required")) is not bool:
-            raise RemoteWorkerAuthenticationError("Remote InvokeAI auth status did not include a valid setup_required field")
+            raise RemoteWorkerAuthenticationError(
+                "Remote InvokeAI auth status did not include a valid setup_required field"
+            )
         if status["setup_required"]:
             raise RemoteWorkerAuthenticationError(
                 f"Remote InvokeAI at {self.config.base_url} has multi-user mode enabled but initial admin setup is still required"
