@@ -782,10 +782,45 @@ def test_enqueued_items_carry_their_project(session_queue: SessionQueue, mock_in
     assert [item.project_id for item in items].count(None) == 2
 
 
+@pytest.fixture
+def remote_receipt_auth(monkeypatch: pytest.MonkeyPatch):
+    """Simulate an authenticated worker at the existing transport boundary."""
+    import json
+
+    from invokeai.app.invocations.remote_worker import credential_vault
+
+    def saved_credentials(owner, url):
+        assert owner == "user-1"
+        assert url == "http://worker.test"
+        return {"email": "user-1@example.com", "password": "test-password", "remember_me": True}
+
+    monkeypatch.setattr(credential_vault, "get_saved_credentials", saved_credentials)
+
+    def response(client, method, path, body, **kwargs):
+        if method == "GET" and path == "/api/v1/auth/status":
+            assert kwargs["include_auth"] is False
+            return b'{"multiuser_enabled": true, "setup_required": false}'
+        if method == "POST" and path == "/api/v1/auth/login":
+            assert kwargs["include_auth"] is False
+            assert json.loads(body) == {
+                "email": "user-1@example.com",
+                "password": "test-password",
+                "remember_me": True,
+            }
+            return b'{"token": "receipt-test-token"}'
+
+        assert kwargs["include_auth"] is True
+        assert client._headers()["Authorization"] == "Bearer receipt-test-token"
+        return None
+
+    return response
+
+
 @pytest.mark.parametrize("accepted_before_loss", [True, False])
 def test_remote_enqueue_recovers_lost_response(
     session_queue: SessionQueue,
     monkeypatch: pytest.MonkeyPatch,
+    remote_receipt_auth,
     accepted_before_loss: bool,
 ) -> None:
     import json
@@ -813,8 +848,9 @@ def test_remote_enqueue_recovers_lost_response(
     ) -> bytes:
         url = urlsplit(path)
 
-        if method == "GET" and url.path == "/api/v1/auth/status":
-            return b'{"multiuser_enabled": false}'
+        auth_response = remote_receipt_auth(client, method, path, body, **kwargs)
+        if auth_response is not None:
+            return auth_response
 
         if method == "GET" and url.path.endswith("/enqueue_batch/receipt"):
             key = parse_qs(url.query)["idempotency_key"][0]
@@ -883,6 +919,7 @@ def test_remote_enqueue_recovers_lost_response(
 def test_remote_client_acknowledgement_releases_receipt_allowance(
     session_queue: SessionQueue,
     monkeypatch: pytest.MonkeyPatch,
+    remote_receipt_auth,
 ) -> None:
     import json
     from types import SimpleNamespace
@@ -930,8 +967,9 @@ def test_remote_client_acknowledgement_releases_receipt_allowance(
 
     def request_raw(method, path, body=None, **kwargs):
         nonlocal attempts
-        if method == "GET" and path == "/api/v1/auth/status":
-            return b'{"multiuser_enabled": false}'
+        auth_response = remote_receipt_auth(client, method, path, body, **kwargs)
+        if auth_response is not None:
+            return auth_response
 
         assert method == "POST"
         assert path == "/api/v1/queue/default/enqueue_batch/acknowledge"
@@ -986,6 +1024,7 @@ def test_remote_client_acknowledgement_releases_receipt_allowance(
 def test_remote_enqueue_delayed_admission_after_cancellation(
     session_queue: SessionQueue,
     monkeypatch: pytest.MonkeyPatch,
+    remote_receipt_auth,
     accepted_during_reconciliation: bool,
 ) -> None:
     import json
@@ -1028,8 +1067,9 @@ def test_remote_enqueue_delayed_admission_after_cancellation(
 
         url = urlsplit(path)
 
-        if method == "GET" and url.path == "/api/v1/auth/status":
-            return b'{"multiuser_enabled": false}'
+        auth_response = remote_receipt_auth(client, method, path, body, **kwargs)
+        if auth_response is not None:
+            return auth_response
 
         if method == "POST" and url.path.endswith("/enqueue_batch"):
             submissions.append(json.loads(body))
